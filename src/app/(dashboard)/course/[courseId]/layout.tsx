@@ -1,4 +1,5 @@
 import { getUserData } from "@/app/(dashboard)/sidebar-actions";
+import { handleLogout } from "@/app/auth/actions";
 import { NavUser } from "@/components/app/layout/nav-user";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import {
@@ -9,7 +10,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
-import { getCourseDetails } from "./utils";
+import { getCourseDetails } from "@/app/(dashboard)/actions";
 
 export default async function CourseLayout({
   children,
@@ -19,7 +20,11 @@ export default async function CourseLayout({
   params: { courseId: string };
 }) {
   const { courseId } = await params;
-  const course = await getCourseDetails(courseId);
+  const courseRes = await getCourseDetails(courseId);
+  if (!courseRes.data) {
+    return <p>Course not found</p>;
+  }
+  const { title: courseTitle } = courseRes.data;
   let user = { name: "", email: "", avatar: "" };
   const userRes = await getUserData();
   if (userRes.data) {
@@ -34,15 +39,13 @@ export default async function CourseLayout({
           <Breadcrumb>
             <BreadcrumbList>
               <BreadcrumbItem>
-                <BreadcrumbLink href="/">Home</BreadcrumbLink>
+                <BreadcrumbLink href={`/course/${courseId}`}>
+                  {courseTitle}
+                </BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbSeparator />
               <BreadcrumbItem>
-                <BreadcrumbLink href="/components">Components</BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbSeparator />
-              <BreadcrumbItem>
-                <BreadcrumbPage>Breadcrumb</BreadcrumbPage>
+                <BreadcrumbPage>New</BreadcrumbPage>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
@@ -50,7 +53,7 @@ export default async function CourseLayout({
           {/* <DynamicBreadcrumb navCourses={navCourses} /> */}
         </div>
         <div className="flex items-center gap-2 px-4">
-          <NavUser user={user} />
+          <NavUser user={user} handleLogout={handleLogout} />
         </div>
       </header>
       <div className="mx-auto flex w-full flex-1 flex-col gap-4 p-4 pt-0">
