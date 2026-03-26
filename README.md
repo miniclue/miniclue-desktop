@@ -43,4 +43,4 @@ On first build, `src-tauri/build.rs` downloads required Pdfium binaries automati
 
 ## License
 
-MIT. See `LICENSE.md`.
+MIT. See `LICENSE`.
