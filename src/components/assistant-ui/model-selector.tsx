@@ -35,6 +35,7 @@ interface ModelSelectorProps {
   value: string;
   onValueChange: (value: string) => void;
   className?: string;
+  disabled?: boolean;
 }
 
 /**
@@ -45,6 +46,7 @@ export function ModelSelector({
   value,
   onValueChange,
   className,
+  disabled = false,
 }: ModelSelectorProps) {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const { data: modelsData, isLoading } = useQuery({
@@ -81,6 +83,7 @@ export function ModelSelector({
           size="sm"
           className="h-7 gap-1.5 text-xs"
           onClick={() => setSettingsOpen(true)}
+          disabled={disabled}
         >
           <Plus className="size-3" />
           Add models
@@ -96,7 +99,7 @@ export function ModelSelector({
 
   return (
     <>
-      <Select value={value} onValueChange={onValueChange}>
+      <Select value={value} onValueChange={onValueChange} disabled={disabled}>
         <SelectTrigger className={cn(className, 'flex items-center gap-2')}>
           <Sparkle className="size-3" strokeWidth={2.5} />
           <SelectValue placeholder="Select a model" />

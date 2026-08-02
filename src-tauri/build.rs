@@ -43,6 +43,13 @@ struct LlamaTarget {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Tauri embeds icons at build time; without these, icon file edits are ignored.
+    println!("cargo:rerun-if-changed=icons");
+    println!("cargo:rerun-if-changed=icons/icon.icns");
+    println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/128x128.png");
+    println!("cargo:rerun-if-changed=icons/128x128@2x.png");
 
     if let Err(error) = ensure_pdfium_binary() {
         panic!("Failed to provision Pdfium binary: {error}");

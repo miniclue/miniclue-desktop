@@ -10,6 +10,53 @@ use crate::services::model_manager::{
 };
 use crate::state::AppState;
 
+async fn resolve_local_chat_launch_paths(
+    state: &AppState,
+    app_handle: &AppHandle,
+    model_id: &str,
+) -> Result<(String, Option<String>), ApiError> {
+    let status = state
+        .model_manager
+        .get_model_status(model_id, app_handle)
+        .map_err(ApiError::internal_error)?;
+
+    if !status.is_downloaded {
+        return Err(ApiError::invalid_input(format!(
+            "Model '{}' is not downloaded",
+            model_id
+        )));
+    }
+
+    let model_path = status.path.ok_or_else(|| {
+        ApiError::invalid_input(format!(
+            "Model '{}' GGUF file not found in app data models directory",
+            model_id
+        ))
+    })?;
+
+    if status.mmproj_path.is_none() {
+        let catalog = state
+            .model_manager
+            .get_catalog(app_handle)
+            .await
+            .map_err(ApiError::internal_error)?;
+        let is_vision = catalog
+            .models
+            .iter()
+            .find(|m| m.id == model_id)
+            .map(|m| m.vision)
+            .unwrap_or(false);
+        if is_vision {
+            return Err(ApiError::invalid_input(format!(
+                "Vision model '{}' requires mmproj file, but it was not found",
+                model_id
+            )));
+        }
+    }
+
+    Ok((model_path, status.mmproj_path))
+}
+
 // ---------------------------------------------------------------------------
 // Catalog
 // ---------------------------------------------------------------------------
@@ -155,8 +202,7 @@ pub async fn delete_local_model(
 /// Enable or disable a specific local model in the chat model selector.
 ///
 /// When `enabled = true` the model is added to `local_chat_enabled_models` so it
-/// appears in the model selector dropdown.  The llama-server is started (or
-/// restarted) with this model so the user can immediately begin chatting.
+/// appears in the model selector dropdown.
 ///
 /// When `enabled = false` the model is removed from the enabled set.  If it was
 /// the currently loaded server model, the server is NOT stopped — the user can
@@ -181,17 +227,8 @@ pub async fn set_local_chat_enabled(
     if let Some(ref mid) = model_id {
         // Validate the model is actually downloaded before enabling it
         if enabled {
-            let status = state
-                .model_manager
-                .get_model_status(mid, &app_handle)
-                .map_err(ApiError::internal_error)?;
-
-            if !status.is_downloaded {
-                return Err(ApiError::invalid_input(format!(
-                    "Model '{}' is not downloaded",
-                    mid
-                )));
-            }
+            let (model_path, mmproj_path) =
+                resolve_local_chat_launch_paths(&state, &app_handle, mid).await?;
 
             // Add to enabled set (deduplicated)
             if !config.settings.local_chat_enabled_models.contains(mid) {
@@ -201,35 +238,8 @@ pub async fn set_local_chat_enabled(
             // Update the active-server fields so the server starts with this model
             config.settings.local_chat_enabled = true;
             config.settings.local_chat_model_id = Some(mid.clone());
-            config.settings.local_chat_model_path = status.path;
-            config.settings.local_chat_mmproj_path = status.mmproj_path;
-
-            if config.settings.local_chat_model_path.is_none() {
-                return Err(ApiError::invalid_input(format!(
-                    "Model '{}' GGUF file not found in app data models directory",
-                    mid
-                )));
-            }
-
-            if config.settings.local_chat_mmproj_path.is_none() {
-                let catalog = state
-                    .model_manager
-                    .get_catalog(&app_handle)
-                    .await
-                    .map_err(ApiError::internal_error)?;
-                let is_vision = catalog
-                    .models
-                    .iter()
-                    .find(|m| m.id == *mid)
-                    .map(|m| m.vision)
-                    .unwrap_or(false);
-                if is_vision {
-                    return Err(ApiError::invalid_input(format!(
-                        "Vision model '{}' requires mmproj file, but it was not found",
-                        mid
-                    )));
-                }
-            }
+            config.settings.local_chat_model_path = Some(model_path);
+            config.settings.local_chat_mmproj_path = mmproj_path;
         } else {
             // Remove from enabled set
             config
@@ -265,26 +275,48 @@ pub async fn set_local_chat_enabled(
         config.settings.local_chat_model_id
     );
 
-    // If enabling, start the chat server with this model
-    if enabled {
-        if let Some(ref path) = config.settings.local_chat_model_path.clone() {
-            let path_clone = path.clone();
-            let mmproj_path = config.settings.local_chat_mmproj_path.clone();
-            log::info!(
-                "[set_local_chat_enabled] starting chat server with model path: {}",
-                path_clone
-            );
-            drop(config);
-            state
-                .llama_server
-                .start_chat_server(&app_handle, &path_clone, mmproj_path.as_deref())
-                .await
-                .map_err(ApiError::internal_error)?;
-            log::info!("[set_local_chat_enabled] chat server started successfully");
-        } else {
-            log::warn!("[set_local_chat_enabled] enabled=true but local_chat_model_path is None — chat server NOT started");
+    Ok(())
+}
+
+/// Pre-warm the chat llama-server for a local model selected in the chat UI.
+#[tauri::command]
+#[specta::specta]
+pub async fn prewarm_local_chat_model(
+    state: State<'_, AppState>,
+    app_handle: AppHandle,
+    model_id: String,
+) -> Result<(), ApiError> {
+    {
+        let config = state.config.read().await;
+        if !config
+            .settings
+            .local_chat_enabled_models
+            .contains(&model_id)
+        {
+            return Err(ApiError::invalid_input(format!(
+                "Model '{}' is not enabled for local chat",
+                model_id
+            )));
         }
     }
+
+    let (model_path, mmproj_path) =
+        resolve_local_chat_launch_paths(&state, &app_handle, &model_id).await?;
+
+    {
+        let mut config = state.config.write().await;
+        config.settings.local_chat_enabled = true;
+        config.settings.local_chat_model_id = Some(model_id);
+        config.settings.local_chat_model_path = Some(model_path.clone());
+        config.settings.local_chat_mmproj_path = mmproj_path.clone();
+        config
+            .save()
+            .map_err(|e| ApiError::internal_error(e.to_string()))?;
+    }
+
+    state
+        .llama_server
+        .start_chat_server_background(app_handle, model_path, mmproj_path);
 
     Ok(())
 }

@@ -57,6 +57,7 @@ pub fn export_bindings() {
             commands::local_model::download_local_model,
             commands::local_model::delete_local_model,
             commands::local_model::set_local_chat_enabled,
+            commands::local_model::prewarm_local_chat_model,
             commands::local_model::get_llama_server_status,
         ]);
 

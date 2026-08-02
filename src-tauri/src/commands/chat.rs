@@ -11,7 +11,6 @@ use crate::db;
 use crate::error::ApiError;
 use crate::models::chat::{Chat, ChatCreate, ChatUpdate, MessageResponse};
 use crate::rag;
-use crate::services::llama_server::ServerStatus;
 use crate::services::llm;
 use crate::services::secret_store::SecretStore;
 use crate::state::AppState;
@@ -153,6 +152,13 @@ struct ModelCredentials {
     api_key: String,
     /// Override base URL (for custom providers)
     base_url_override: Option<String>,
+}
+
+struct LocalModelLaunchConfig {
+    model_id: String,
+    model_path: String,
+    mmproj_path: Option<String>,
+    supports_vision: bool,
 }
 
 /// Resolve the API key, actual model, and optional base URL override from the model string.
@@ -384,6 +390,74 @@ fn truncate_generated_title(raw_title: &str) -> String {
     }
 }
 
+async fn resolve_local_model_launch_config(
+    state: &AppState,
+    app_handle: &AppHandle,
+    requested_model: &str,
+) -> Result<LocalModelLaunchConfig, ApiError> {
+    let model_id = if requested_model == "local" {
+        state
+            .config
+            .read()
+            .await
+            .settings
+            .local_chat_model_id
+            .clone()
+            .ok_or_else(|| {
+                ApiError::invalid_input("Local chat model id not configured".to_string())
+            })?
+    } else {
+        requested_model
+            .strip_prefix("local:")
+            .ok_or_else(|| ApiError::invalid_input("Invalid local model id".to_string()))?
+            .to_string()
+    };
+
+    let status = state
+        .model_manager
+        .get_model_status(&model_id, app_handle)
+        .map_err(ApiError::internal_error)?;
+    if !status.is_downloaded {
+        return Err(ApiError::invalid_input(format!(
+            "Local model '{}' is not downloaded",
+            model_id
+        )));
+    }
+
+    let model_path = status.path.ok_or_else(|| {
+        ApiError::invalid_input(format!(
+            "Local model '{}' GGUF file not found in app data models directory",
+            model_id
+        ))
+    })?;
+
+    let catalog = state
+        .model_manager
+        .get_catalog(app_handle)
+        .await
+        .map_err(ApiError::internal_error)?;
+    let supports_vision = catalog
+        .models
+        .iter()
+        .find(|entry| entry.id == model_id)
+        .map(|entry| entry.vision)
+        .unwrap_or(false);
+
+    if supports_vision && status.mmproj_path.is_none() {
+        return Err(ApiError::invalid_input(format!(
+            "Vision model '{}' requires mmproj file, but it was not found",
+            model_id
+        )));
+    }
+
+    Ok(LocalModelLaunchConfig {
+        model_id,
+        model_path,
+        mmproj_path: status.mmproj_path,
+        supports_vision,
+    })
+}
+
 fn annotate_query_with_cited_pages(query: &str, cited_pages: Option<&[i32]>) -> String {
     let Some(pages) = cited_pages else {
         return query.to_string();
@@ -442,70 +516,58 @@ pub async fn stream_chat(
     let aux_credentials = get_aux_model_credentials(&model, &config_guard, &state.secret_store);
     let is_local_model = model == "local" || model.starts_with("local:");
 
-    let local_model_id = if model == "local" {
-        config_guard.settings.local_chat_model_id.clone()
-    } else {
-        model.strip_prefix("local:").map(str::to_string)
-    };
     drop(config_guard);
 
-    let local_model_supports_vision = if model == "local" || model.starts_with("local:") {
-        match (
-            &local_model_id,
-            state.model_manager.get_catalog(&app_handle).await,
-        ) {
-            (Some(local_id), Ok(catalog)) => catalog
-                .models
-                .iter()
-                .find(|m| m.id == *local_id)
-                .map(|m| m.vision)
-                .unwrap_or(false),
-            _ => false,
-        }
+    let local_model_launch = if is_local_model {
+        Some(resolve_local_model_launch_config(&state, &app_handle, &model).await?)
     } else {
-        false
+        None
     };
+    let local_model_supports_vision = local_model_launch
+        .as_ref()
+        .map(|launch| launch.supports_vision)
+        .unwrap_or(false);
 
-    // If using local chat, ensure the server is running — restart it if it terminated.
-    if is_local_model {
-        let chat_status = state.llama_server.chat_status().await;
-        if !matches!(chat_status, ServerStatus::Running | ServerStatus::Starting) {
-            log::info!(
-                "[stream_chat] local chat server is {:?} — attempting restart",
-                chat_status
-            );
-            let (model_path, mmproj_path) = {
-                let cfg = state.config.read().await;
-                let model_path = cfg.settings.local_chat_model_path.clone().ok_or_else(|| {
-                    ApiError::invalid_input("Local chat model path not configured".to_string())
-                })?;
-                let mmproj_path = cfg.settings.local_chat_mmproj_path.clone();
-                (model_path, mmproj_path)
-            };
-
-            // If vision model is selected but mmproj path is stale/missing, recover from disk.
-            let resolved_mmproj = if local_model_supports_vision {
-                match mmproj_path {
-                    Some(ref p) if std::path::Path::new(p).exists() => Some(p.clone()),
-                    _ => local_model_id.as_deref().and_then(|id| {
-                        state
-                            .model_manager
-                            .get_model_status(id, &app_handle)
-                            .ok()
-                            .and_then(|s| s.mmproj_path)
-                    }),
-                }
-            } else {
-                None
-            };
-            state
-                .llama_server
-                .start_chat_server(&app_handle, &model_path, resolved_mmproj.as_deref())
-                .await
-                .map_err(|e| {
-                    ApiError::internal_error(format!("Failed to restart local chat server: {e}"))
-                })?;
+    // If using local chat, ensure the selected local model is the one currently loaded.
+    if let Some(local_launch) = &local_model_launch {
+        {
+            let mut cfg = state.config.write().await;
+            let should_save = cfg.settings.local_chat_model_id.as_deref()
+                != Some(local_launch.model_id.as_str())
+                || cfg.settings.local_chat_model_path.as_deref()
+                    != Some(local_launch.model_path.as_str())
+                || cfg.settings.local_chat_mmproj_path.as_deref()
+                    != local_launch.mmproj_path.as_deref();
+            if should_save {
+                cfg.settings.local_chat_enabled = true;
+                cfg.settings.local_chat_model_id = Some(local_launch.model_id.clone());
+                cfg.settings.local_chat_model_path = Some(local_launch.model_path.clone());
+                cfg.settings.local_chat_mmproj_path = local_launch.mmproj_path.clone();
+                cfg.save()
+                    .map_err(|e| ApiError::internal_error(e.to_string()))?;
+            }
         }
+
+        let chat_status = state.llama_server.chat_status().await;
+        log::info!(
+            "[stream_chat] ensuring local chat server is ready for model '{}' (status={:?})",
+            local_launch.model_id,
+            chat_status
+        );
+        state
+            .llama_server
+            .start_chat_server(
+                &app_handle,
+                &local_launch.model_path,
+                local_launch.mmproj_path.as_deref(),
+            )
+            .await
+            .map_err(|e| {
+                ApiError::internal_error(format!(
+                    "Failed to start local chat server for '{}': {e}",
+                    local_launch.model_id
+                ))
+            })?;
     }
 
     // 1. Get conversation history (last 10 messages for context) — fetch BEFORE saving the

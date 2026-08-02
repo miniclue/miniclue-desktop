@@ -305,8 +305,7 @@ async deleteLocalModel(modelId: string) : Promise<Result<null, ApiError>> {
  * Enable or disable a specific local model in the chat model selector.
  * 
  * When `enabled = true` the model is added to `local_chat_enabled_models` so it
- * appears in the model selector dropdown.  The llama-server is started (or
- * restarted) with this model so the user can immediately begin chatting.
+ * appears in the model selector dropdown.
  * 
  * When `enabled = false` the model is removed from the enabled set.  If it was
  * the currently loaded server model, the server is NOT stopped — the user can
@@ -316,6 +315,17 @@ async deleteLocalModel(modelId: string) : Promise<Result<null, ApiError>> {
 async setLocalChatEnabled(enabled: boolean, modelId: string | null) : Promise<Result<null, ApiError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_local_chat_enabled", { enabled, modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Pre-warm the chat llama-server for a local model selected in the chat UI.
+ */
+async prewarmLocalChatModel(modelId: string) : Promise<Result<null, ApiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("prewarm_local_chat_model", { modelId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
