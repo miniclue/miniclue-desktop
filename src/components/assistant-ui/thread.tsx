@@ -6,6 +6,7 @@ import {
   ComposerPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
+  useAuiState,
 } from '@assistant-ui/react';
 import {
   AlertCircle,
@@ -164,12 +165,15 @@ const ComposerAction: FC<{
   onModelChange: (model: string) => void;
   disabled?: boolean;
 }> = ({ selectedModel, onModelChange, disabled }) => {
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+
   return (
     <div className="aui-composer-action-wrapper relative mx-2 mb-2 flex items-center justify-between">
       {/* Left side: Model selector */}
       <ModelSelector
         value={selectedModel}
         onValueChange={onModelChange}
+        disabled={isRunning}
         className="border-0 hover:bg-accent shadow-none text-xs font-medium"
       />
 

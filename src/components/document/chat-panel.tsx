@@ -1,13 +1,14 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Thread } from '@/components/assistant-ui/thread';
 import { ChatHeader } from '@/components/document/chat-header';
 import { Badge } from '@/components/ui/badge';
 import { ChatRuntimeProvider } from '@/lib/chat/chat-runtime-provider';
 import { useChats, useCreateChat } from '@/lib/chat/use-chat-queries';
 import { useSelectedModel } from '@/lib/model-context';
-import { listModels } from '@/lib/tauri';
+import { listModels, prewarmLocalChatModel } from '@/lib/tauri';
 
 interface ChatPanelProps {
   documentId: string;
@@ -56,6 +57,7 @@ const isProcessingStatus = (status: string): status is ProcessingStatus =>
  * - Disabled during document processing
  */
 export function ChatPanel({ documentId, status }: ChatPanelProps) {
+  const queryClient = useQueryClient();
   const { data: modelsData } = useQuery({
     queryKey: ['models'],
     queryFn: listModels,
@@ -78,6 +80,27 @@ export function ChatPanel({ documentId, status }: ChatPanelProps) {
   })();
 
   const { selectedModel, setSelectedModel } = useSelectedModel();
+
+  const handleModelChange = useCallback(
+    (model: string) => {
+      setSelectedModel(model);
+
+      if (!model.startsWith('local:')) {
+        return;
+      }
+
+      const modelId = model.slice('local:'.length);
+      void prewarmLocalChatModel(modelId)
+        .then(() =>
+          queryClient.invalidateQueries({ queryKey: ['llamaServerStatus'] })
+        )
+        .catch((error) => {
+          console.error('Failed to pre-warm local chat model:', error);
+          toast.error(`Failed to start local model: ${String(error)}`);
+        });
+    },
+    [queryClient, setSelectedModel]
+  );
 
   // Once we have a default model (including empty string), seed it if not yet set.
   // Also resets the stored model if it is no longer in the enabled list (e.g. was
@@ -210,7 +233,7 @@ export function ChatPanel({ documentId, status }: ChatPanelProps) {
           >
             <Thread
               selectedModel={currentModel}
-              onModelChange={setSelectedModel}
+              onModelChange={handleModelChange}
               processingFailed={isFailed}
             />
           </ChatRuntimeProvider>

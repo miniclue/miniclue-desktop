@@ -52,34 +52,6 @@ pub fn run() {
                     .llama_server
                     .start_embed_server_background(app.handle().clone());
 
-                // Start the chat server eagerly if a local model is already configured.
-                // This runs in parallel with embed-server warmup so that by the time
-                // the user opens a document and types their first message, the server
-                // is already warm — zero cold-start on subsequent launches.
-                let model_path = state
-                    .config
-                    .blocking_read()
-                    .settings
-                    .local_chat_model_path
-                    .clone();
-                let mmproj_path = state
-                    .config
-                    .blocking_read()
-                    .settings
-                    .local_chat_mmproj_path
-                    .clone();
-                if let Some(path) = model_path {
-                    log::info!(
-                        "[startup] local chat model configured — pre-warming chat server: {}",
-                        path
-                    );
-                    state.llama_server.start_chat_server_background(
-                        app.handle().clone(),
-                        path,
-                        mmproj_path,
-                    );
-                }
-
                 // Refresh model catalog from remote in background
                 state
                     .model_manager
@@ -130,6 +102,7 @@ pub fn run() {
             commands::local_model::download_local_model,
             commands::local_model::delete_local_model,
             commands::local_model::set_local_chat_enabled,
+            commands::local_model::prewarm_local_chat_model,
             commands::local_model::get_llama_server_status,
         ])
         .run(tauri::generate_context!())

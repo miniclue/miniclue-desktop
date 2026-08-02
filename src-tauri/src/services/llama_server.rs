@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_shell::ShellExt;
+use tauri_plugin_shell::{process::CommandChild, ShellExt};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
@@ -37,6 +37,12 @@ struct ServerInstance {
     status: ServerStatus,
     /// PID of the running process (for logging only; Tauri owns the kill).
     pid: Option<u32>,
+    /// Handle to the running child process so we can stop it on model switches.
+    child: Option<CommandChild>,
+    /// Path of the model currently loaded in this server instance.
+    loaded_model_path: Option<String>,
+    /// Monotonic counter used to ignore stale readiness/termination events.
+    generation: u64,
 }
 
 impl ServerInstance {
@@ -44,6 +50,9 @@ impl ServerInstance {
         Self {
             status: ServerStatus::Stopped,
             pid: None,
+            child: None,
+            loaded_model_path: None,
+            generation: 0,
         }
     }
 }
@@ -55,6 +64,10 @@ impl ServerInstance {
 pub struct LlamaServerManager {
     embed: Arc<Mutex<ServerInstance>>,
     chat: Arc<Mutex<ServerInstance>>,
+    /// Serializes chat prepare → kill previous → spawn → store child.
+    /// Prevents overlapping model switches from racing on CHAT_PORT before the
+    /// in-flight spawn has a killable child handle.
+    chat_launch: Arc<Mutex<()>>,
 }
 
 impl LlamaServerManager {
@@ -62,6 +75,7 @@ impl LlamaServerManager {
         Self {
             embed: Arc::new(Mutex::new(ServerInstance::new())),
             chat: Arc::new(Mutex::new(ServerInstance::new())),
+            chat_launch: Arc::new(Mutex::new(())),
         }
     }
 
@@ -77,35 +91,53 @@ impl LlamaServerManager {
     pub fn start_embed_server_background(&self, app_handle: AppHandle) {
         let embed = Arc::clone(&self.embed);
         tauri::async_runtime::spawn(async move {
-            let already_up = {
-                let guard = embed.lock().await;
-                matches!(guard.status, ServerStatus::Starting | ServerStatus::Running)
+            let generation = {
+                let mut guard = embed.lock().await;
+                if matches!(guard.status, ServerStatus::Starting | ServerStatus::Running) {
+                    return;
+                }
+                guard.generation += 1;
+                guard.status = ServerStatus::Starting;
+                guard.pid = None;
+                guard.child = None;
+                guard.generation
             };
-            if already_up {
-                return;
-            }
 
-            {
-                embed.lock().await.status = ServerStatus::Starting;
-            }
+            match spawn_embed_server(&app_handle, Arc::clone(&embed), generation).await {
+                Ok(child) => {
+                    let pid = child.pid();
+                    let mut guard = embed.lock().await;
+                    if guard.generation != generation {
+                        let _ = child.kill();
+                        return;
+                    }
+                    guard.pid = Some(pid);
+                    guard.child = Some(child);
+                    drop(guard);
 
-            match spawn_embed_server(&app_handle, Arc::clone(&embed)).await {
-                Ok(pid) => {
-                    embed.lock().await.pid = pid;
-                    log::info!("llama embed server spawned (pid={pid:?}), waiting for readiness…");
+                    log::info!("llama embed server spawned (pid={pid}), waiting for readiness…");
                     match wait_for_server(EMBED_PORT, 60).await {
                         Ok(()) => {
-                            embed.lock().await.status = ServerStatus::Running;
+                            let mut guard = embed.lock().await;
+                            if guard.generation == generation {
+                                guard.status = ServerStatus::Running;
+                            }
                             log::info!("llama embed server ready on port {EMBED_PORT}");
                         }
                         Err(e) => {
-                            embed.lock().await.status = ServerStatus::Failed;
+                            let mut guard = embed.lock().await;
+                            if guard.generation == generation {
+                                guard.status = ServerStatus::Failed;
+                            }
                             log::error!("llama embed server failed to become ready: {e}");
                         }
                     }
                 }
                 Err(e) => {
-                    embed.lock().await.status = ServerStatus::Failed;
+                    let mut guard = embed.lock().await;
+                    if guard.generation == generation {
+                        guard.status = ServerStatus::Failed;
+                    }
                     log::error!("Failed to spawn llama embed server: {e}");
                 }
             }
@@ -128,45 +160,75 @@ impl LlamaServerManager {
         mmproj_path: Option<String>,
     ) {
         let chat = Arc::clone(&self.chat);
+        let chat_launch = Arc::clone(&self.chat_launch);
         let app_handle_clone = app_handle.clone();
         tauri::async_runtime::spawn(async move {
-            let already_up = {
-                let guard = chat.lock().await;
-                matches!(guard.status, ServerStatus::Starting | ServerStatus::Running)
-            };
-            if already_up {
-                return;
-            }
+            let generation = {
+                let _launch_guard = chat_launch.lock().await;
+                let (generation, previous_child) =
+                    match prepare_chat_server_launch(&chat, &model_path).await {
+                        Some(values) => values,
+                        None => return,
+                    };
 
-            {
-                chat.lock().await.status = ServerStatus::Starting;
-            }
-
-            match spawn_chat_server(
-                &app_handle_clone,
-                &model_path,
-                mmproj_path.as_deref(),
-                Arc::clone(&chat),
-            )
-            .await
-            {
-                Ok(pid) => {
-                    chat.lock().await.pid = pid;
-                    log::info!("llama chat server spawned (pid={pid:?}), waiting for readiness…");
-                    match wait_for_server(CHAT_PORT, 120).await {
-                        Ok(()) => {
-                            chat.lock().await.status = ServerStatus::Running;
-                            log::info!("llama chat server ready on port {CHAT_PORT}");
+                if let Some(child) = previous_child {
+                    if let Err(e) = stop_previous_chat_server(child, CHAT_PORT).await {
+                        let mut guard = chat.lock().await;
+                        if guard.generation == generation {
+                            guard.status = ServerStatus::Failed;
                         }
-                        Err(e) => {
-                            chat.lock().await.status = ServerStatus::Failed;
-                            log::error!("llama chat server failed to become ready: {e}");
-                        }
+                        log::error!("Failed to stop previous llama chat server: {e}");
+                        return;
                     }
                 }
+
+                match spawn_chat_server(
+                    &app_handle_clone,
+                    &model_path,
+                    mmproj_path.as_deref(),
+                    Arc::clone(&chat),
+                    generation,
+                )
+                .await
+                {
+                    Ok(child) => {
+                        let pid = child.pid();
+                        let mut guard = chat.lock().await;
+                        if guard.generation != generation {
+                            let _ = child.kill();
+                            return;
+                        }
+                        guard.pid = Some(pid);
+                        guard.child = Some(child);
+                        log::info!("llama chat server spawned (pid={pid}), waiting for readiness…");
+                        generation
+                    }
+                    Err(e) => {
+                        let mut guard = chat.lock().await;
+                        if guard.generation == generation {
+                            guard.status = ServerStatus::Failed;
+                        }
+                        log::error!("Failed to spawn llama chat server: {e}");
+                        return;
+                    }
+                }
+                // `_launch_guard` drops here so readiness wait does not block other launches.
+            };
+
+            match wait_for_server(CHAT_PORT, 120).await {
+                Ok(()) => {
+                    let mut guard = chat.lock().await;
+                    if guard.generation == generation {
+                        guard.status = ServerStatus::Running;
+                    }
+                    log::info!("llama chat server ready on port {CHAT_PORT}");
+                }
                 Err(e) => {
-                    chat.lock().await.status = ServerStatus::Failed;
-                    log::error!("Failed to spawn llama chat server: {e}");
+                    let mut guard = chat.lock().await;
+                    if guard.generation == generation {
+                        guard.status = ServerStatus::Failed;
+                    }
+                    log::error!("llama chat server failed to become ready: {e}");
                 }
             }
         });
@@ -179,33 +241,86 @@ impl LlamaServerManager {
         model_path: &str,
         mmproj_path: Option<&str>,
     ) -> Result<(), String> {
-        {
-            let guard = self.chat.lock().await;
-            if matches!(guard.status, ServerStatus::Starting | ServerStatus::Running) {
-                return Ok(());
-            }
-        }
+        let generation = {
+            let _launch_guard = self.chat_launch.lock().await;
 
-        self.chat.lock().await.status = ServerStatus::Starting;
+            {
+                let guard = self.chat.lock().await;
+                let same_model = guard.loaded_model_path.as_deref() == Some(model_path);
+                if same_model && matches!(guard.status, ServerStatus::Running) {
+                    return Ok(());
+                }
+                if same_model && matches!(guard.status, ServerStatus::Starting) {
+                    let generation = guard.generation;
+                    drop(guard);
+                    drop(_launch_guard);
+                    if let Err(e) = wait_for_server(CHAT_PORT, 120).await {
+                        let mut chat = self.chat.lock().await;
+                        if chat.generation == generation {
+                            chat.status = ServerStatus::Failed;
+                        }
+                        return Err(e);
+                    }
+                    return finalize_chat_server_ready(&self.chat, generation, model_path).await;
+                }
+            }
 
-        match spawn_chat_server(app_handle, model_path, mmproj_path, Arc::clone(&self.chat)).await {
-            Ok(pid) => {
-                self.chat.lock().await.pid = pid;
-                log::info!("llama chat server spawned (pid={pid:?}), waiting for readiness…");
-                wait_for_server(CHAT_PORT, 120).await.inspect_err(|_| {
-                    tauri::async_runtime::block_on(async {
-                        self.chat.lock().await.status = ServerStatus::Failed;
-                    });
-                })?;
-                self.chat.lock().await.status = ServerStatus::Running;
-                log::info!("llama chat server ready on port {CHAT_PORT}");
-                Ok(())
+            let (generation, previous_child) = prepare_chat_server_launch(&self.chat, model_path)
+                .await
+                .ok_or_else(|| "chat server launch was skipped unexpectedly".to_string())?;
+
+            if let Some(child) = previous_child {
+                if let Err(e) = stop_previous_chat_server(child, CHAT_PORT).await {
+                    let mut chat = self.chat.lock().await;
+                    if chat.generation == generation {
+                        chat.status = ServerStatus::Failed;
+                    }
+                    return Err(e);
+                }
             }
-            Err(e) => {
-                self.chat.lock().await.status = ServerStatus::Failed;
-                Err(e)
+
+            match spawn_chat_server(
+                app_handle,
+                model_path,
+                mmproj_path,
+                Arc::clone(&self.chat),
+                generation,
+            )
+            .await
+            {
+                Ok(child) => {
+                    let pid = child.pid();
+                    let mut guard = self.chat.lock().await;
+                    if guard.generation != generation {
+                        let _ = child.kill();
+                        return Err(
+                            "local chat server was superseded by another model launch".to_string(),
+                        );
+                    }
+                    guard.pid = Some(pid);
+                    guard.child = Some(child);
+                    log::info!("llama chat server spawned (pid={pid}), waiting for readiness…");
+                    generation
+                }
+                Err(e) => {
+                    let mut chat = self.chat.lock().await;
+                    if chat.generation == generation {
+                        chat.status = ServerStatus::Failed;
+                    }
+                    return Err(e);
+                }
             }
+            // `_launch_guard` drops here so readiness wait does not block other launches.
+        };
+
+        if let Err(e) = wait_for_server(CHAT_PORT, 120).await {
+            let mut chat = self.chat.lock().await;
+            if chat.generation == generation {
+                chat.status = ServerStatus::Failed;
+            }
+            return Err(e);
         }
+        finalize_chat_server_ready(&self.chat, generation, model_path).await
     }
 
     /// Returns the current status of the chat server.
@@ -221,6 +336,43 @@ impl LlamaServerManager {
             chat: format!("{:?}", self.chat.lock().await.status),
         }
     }
+}
+
+async fn prepare_chat_server_launch(
+    chat: &Arc<Mutex<ServerInstance>>,
+    model_path: &str,
+) -> Option<(u64, Option<CommandChild>)> {
+    let mut guard = chat.lock().await;
+    let same_model = guard.loaded_model_path.as_deref() == Some(model_path);
+    if same_model && matches!(guard.status, ServerStatus::Starting | ServerStatus::Running) {
+        return None;
+    }
+
+    let previous_child = guard.child.take();
+    guard.generation += 1;
+    guard.status = ServerStatus::Starting;
+    guard.pid = None;
+    guard.loaded_model_path = Some(model_path.to_string());
+
+    Some((guard.generation, previous_child))
+}
+
+/// Mark the chat server Running only if this launch still owns the instance.
+///
+/// A successful `/health` check alone is not enough: another model switch may have
+/// replaced the process on CHAT_PORT while we were waiting.
+async fn finalize_chat_server_ready(
+    chat: &Arc<Mutex<ServerInstance>>,
+    generation: u64,
+    model_path: &str,
+) -> Result<(), String> {
+    let mut guard = chat.lock().await;
+    if guard.generation != generation || guard.loaded_model_path.as_deref() != Some(model_path) {
+        return Err("local chat server was superseded by another model launch".to_string());
+    }
+    guard.status = ServerStatus::Running;
+    log::info!("llama chat server ready on port {CHAT_PORT}");
+    Ok(())
 }
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
@@ -261,7 +413,8 @@ async fn compute_ngl() -> (String, String) {
 async fn spawn_embed_server(
     app_handle: &AppHandle,
     instance: Arc<Mutex<ServerInstance>>,
-) -> Result<Option<u32>, String> {
+    generation: u64,
+) -> Result<CommandChild, String> {
     let model_path = resolve_embed_model_path(app_handle)?;
     log::debug!("[embed_server] resolved model path: {}", model_path);
 
@@ -303,7 +456,7 @@ async fn spawn_embed_server(
         "256".to_string(),
     ];
 
-    spawn_sidecar(app_handle, &args, instance).await
+    spawn_sidecar(app_handle, &args, instance, generation).await
 }
 
 async fn spawn_chat_server(
@@ -311,7 +464,8 @@ async fn spawn_chat_server(
     model_path: &str,
     mmproj_path: Option<&str>,
     instance: Arc<Mutex<ServerInstance>>,
-) -> Result<Option<u32>, String> {
+    generation: u64,
+) -> Result<CommandChild, String> {
     log::debug!("[chat_server] spawning with model path: {}", model_path);
 
     let (ngl, gpu_name) = compute_ngl().await;
@@ -354,14 +508,15 @@ async fn spawn_chat_server(
         args.push(mmproj.to_string());
     }
 
-    spawn_sidecar(app_handle, &args, instance).await
+    spawn_sidecar(app_handle, &args, instance, generation).await
 }
 
 async fn spawn_sidecar(
     app_handle: &AppHandle,
     args: &[String],
     instance: Arc<Mutex<ServerInstance>>,
-) -> Result<Option<u32>, String> {
+    generation: u64,
+) -> Result<CommandChild, String> {
     let shell = app_handle.shell();
     let sidecar_cmd = shell
         .sidecar("llama-server")
@@ -401,8 +556,6 @@ async fn spawn_sidecar(
         .spawn()
         .map_err(|e| format!("Failed to spawn llama-server: {e}"))?;
 
-    let pid = child.pid();
-
     // Drain stdout/stderr and watch for process termination.
     // When the process exits, reset the instance status to Stopped so the next
     // start_chat_server / start_embed_server call will re-spawn it.
@@ -431,8 +584,13 @@ async fn spawn_sidecar(
                         status.signal
                     );
                     // Reset status so the server can be restarted on the next request.
-                    instance.lock().await.status = ServerStatus::Stopped;
-                    instance.lock().await.pid = None;
+                    let mut guard = instance.lock().await;
+                    if guard.generation == generation {
+                        guard.status = ServerStatus::Stopped;
+                        guard.pid = None;
+                        guard.child = None;
+                        guard.loaded_model_path = None;
+                    }
                     break;
                 }
                 _ => {}
@@ -440,7 +598,7 @@ async fn spawn_sidecar(
         }
     });
 
-    Ok(Some(pid))
+    Ok(child)
 }
 
 /// On Linux, return the directory that contains the llama-server companion .so files.
@@ -525,6 +683,33 @@ fn resolve_embed_model_path(app_handle: &AppHandle) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 // Health check
 // ---------------------------------------------------------------------------
+
+/// Kill a previous chat sidecar and wait until CHAT_PORT is no longer accepting
+/// connections, so a replacement spawn cannot race the dying process.
+async fn stop_previous_chat_server(child: CommandChild, port: u16) -> Result<(), String> {
+    let _ = child.kill();
+    wait_for_port_free(port, 15).await
+}
+
+/// Poll until nothing is accepting TCP connections on `port`, or timeout.
+async fn wait_for_port_free(port: u16, timeout_secs: u64) -> Result<(), String> {
+    let addr = format!("127.0.0.1:{port}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+
+    loop {
+        match tokio::net::TcpStream::connect(&addr).await {
+            Err(_) => return Ok(()),
+            Ok(_stream) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "port {port} still occupied after killing previous llama-server ({timeout_secs}s)"
+                    ));
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
 
 /// Poll `http://127.0.0.1:{port}/health` until it returns 200 or timeout.
 async fn wait_for_server(port: u16, timeout_secs: u64) -> Result<(), String> {

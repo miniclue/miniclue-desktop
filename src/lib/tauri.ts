@@ -372,6 +372,10 @@ export const setLocalChatEnabled = async (
   unwrap(await commands.setLocalChatEnabled(enabled, modelId ?? null));
 };
 
+export const prewarmLocalChatModel = async (modelId: string): Promise<void> => {
+  unwrap(await commands.prewarmLocalChatModel(modelId));
+};
+
 export const getLlamaServerStatus = async (): Promise<LlamaStatus> => {
   return unwrap(await commands.getLlamaServerStatus());
 };
