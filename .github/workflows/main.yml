@@ -77,6 +77,33 @@ jobs:
           echo "$APPLE_API_KEY_FILE" | base64 --decode > "$RUNNER_TEMP/apple_api_key.p8"
           echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/apple_api_key.p8" >> "$GITHUB_ENV"
 
+      - name: provision native binaries (macOS only)
+        if: matrix.platform == 'macos-latest'
+        # Triggers src-tauri/build.rs, which downloads llama-server + its companion
+        # dylibs and the pdfium dylib into src-tauri/binaries/ and
+        # src-tauri/resources/pdfium/. We need these on disk *before* tauri-action
+        # runs so we can sign them ourselves in the next step (see below for why).
+        run: bun run gen:bindings
+
+      - name: sign bundled native dylibs (macOS only)
+        if: matrix.platform == 'macos-latest'
+        # Tauri's bundler only auto-signs the main app binary, the .app bundle, and
+        # externalBin sidecars (llama-server) — files declared as plain `resources`
+        # (our companion dylibs) are copied into the bundle as-is, unsigned. Apple's
+        # notarization service rejects any unsigned executable code anywhere in the
+        # bundle, so we sign these dylibs in place, before Tauri copies them, so the
+        # copies that land in Contents/Resources/ are already signed.
+        #
+        # We can't use tauri.conf.json's `bundle.macOS.frameworks` (which Tauri does
+        # sign automatically) instead, because build.rs's fix_macos_dylib_paths bakes
+        # in an @loader_path/../Resources/binaries/... lookup path into llama-server,
+        # which only resolves if these dylibs stay under Contents/Resources.
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          find src-tauri/binaries src-tauri/resources/pdfium -name "*.dylib" -print0 | \
+            xargs -0 -I{} codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "{}"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
