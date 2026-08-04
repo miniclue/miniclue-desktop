@@ -26,7 +26,7 @@ Do not use GitHub's "Draft a new release" UI to create a **new** tag and publish
 
 ## Stable download link
 
-`tauri-action` is configured with `releaseAssetNamePattern: 'MiniClue[ext]'`, so every release's macOS DMG is always named `MiniClue.dmg` regardless of version. This means the landing page (or anywhere else) can link directly to:
+`tauri-action` is configured with `assetNamePattern: 'MiniClue[ext]'`, so every release's macOS DMG is always named `MiniClue.dmg` regardless of version. This means the landing page (or anywhere else) can link directly to:
 
 ```
 https://github.com/miniclue/miniclue-desktop/releases/latest/download/MiniClue.dmg

@@ -123,5 +123,5 @@ jobs:
           prerelease: false
           # Fixed, version-less asset names so the landing page can always link to
           # https://github.com/<owner>/<repo>/releases/latest/download/MiniClue.dmg
-          releaseAssetNamePattern: 'MiniClue[ext]'
+          assetNamePattern: 'MiniClue[ext]'
           args: ${{ matrix.args }} --verbose
