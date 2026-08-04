@@ -294,7 +294,7 @@ impl LlamaServerManager {
                     if guard.generation != generation {
                         let _ = child.kill();
                         return Err(
-                            "local chat server was superseded by another model launch".to_string(),
+                            "local chat server was superseded by another model launch".to_string()
                         );
                     }
                     guard.pid = Some(pid);
