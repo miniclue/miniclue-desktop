@@ -32,7 +32,7 @@ bun run rust:check     # fmt-check + clippy + test
 
 # Combined
 bun run check:all      # All checks (frontend + Rust)
-bun run fix && bun run rust:fmt  # Fix all auto-fixable issues
+bun run fix            # Fix all auto-fixable issues (frontend + Rust)
 bun run gen:bindings   # Regenerate TypeScript bindings from Rust
 ```
 

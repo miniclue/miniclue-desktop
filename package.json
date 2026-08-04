@@ -18,7 +18,7 @@
     "lint:fix": "biome lint src --write",
     "check": "bun run test:ts && bun run format:check && bun run lint",
     "check:all": "bun run check && bun run rust:check",
-    "fix": "bun run lint:fix && bun run format",
+    "fix": "bun run lint:fix && bun run format && bun run rust:fmt",
     "rust:fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml",
     "rust:lint": "cargo clippy --manifest-path src-tauri/Cargo.toml",
     "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml",
