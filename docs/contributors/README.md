@@ -8,5 +8,6 @@ This section is for people contributing code, docs, or tooling.
 - PDF pipeline details: `docs/contributors/pipeline.md`
 - Tauri IPC and typed command workflow: `docs/contributors/tauri-ipc.md`
 - Database and migrations: `docs/contributors/database.md`
+- Release process, macOS signing/notarization, and CI/CD: `docs/contributors/releasing.md`
 
 For AI-assisted work, use `AGENTS.md` as the single source of agent guidance.
