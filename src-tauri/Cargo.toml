@@ -1,6 +1,6 @@
 [package]
 name = "miniclue"
-version = "0.1.0"
+version = "0.1.1"
 description = "MiniClue - Read and chat with any document, privately"
 authors = ["MiniClue"]
 license = "MIT"
