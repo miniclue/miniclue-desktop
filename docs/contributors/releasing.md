@@ -26,13 +26,15 @@ Do not use GitHub's "Draft a new release" UI to create a **new** tag and publish
 
 ## Stable download link
 
-`tauri-action` is configured with `assetNamePattern: 'MiniClue[ext]'`, so every release's macOS DMG is always named `MiniClue.dmg` regardless of version. This means the landing page (or anywhere else) can link directly to:
+`tauri-action` is configured with `assetNamePattern: 'miniclue[ext]'`, so every release's macOS DMG is always named `miniclue.dmg` regardless of version. This means the landing page (or anywhere else) can link directly to:
 
 ```
-https://github.com/miniclue/miniclue-desktop/releases/latest/download/MiniClue.dmg
+https://github.com/miniclue/miniclue-desktop/releases/latest/download/miniclue.dmg
 ```
 
 This URL always resolves to the DMG from the most recently **published** (non-draft, non-prerelease) release, and never needs to change.
+
+One exception: the Linux AppImage is uploaded as `miniclue.AppImage`, not fully lowercase. Tauri's bundler names that extension `AppImage` itself, and `assetNamePattern`'s `[ext]` token is substituted as-is with no case control — forcing it fully lowercase would need an extra rename step after upload, which isn't worth it for a file nobody links to directly.
 
 ## macOS code signing and notarization
 
