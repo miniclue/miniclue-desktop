@@ -2,15 +2,51 @@ name: 'publish'
 
 # Triggered by pushing a version tag, e.g.:
 #   git tag v0.2.0 && git push origin v0.2.0
-# tauri-action creates/updates a DRAFT GitHub release with the build artifacts attached.
-# Nothing is public until you manually click "Publish release" on GitHub.
+# The create-release job finds or creates a single DRAFT release for the tag
+# first, then the platform matrix uploads its build artifacts to that same
+# release by id. This avoids each matrix job racing to create its own release
+# for a brand-new tag (which previously produced duplicate drafts split across
+# platforms). Nothing is public until you manually click "Publish release" on
+# GitHub.
 on:
   push:
     tags:
       - 'v*'
 
 jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create-release.outputs.result }}
+    steps:
+      - name: find or create draft release
+        id: create-release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = '${{ github.ref_name }}';
+            const { owner, repo } = context.repo;
+            try {
+              const { data } = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              return data.id;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            const { data } = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tag,
+              name: tag,
+              body: 'See the assets to download this version and install.',
+              draft: true,
+              prerelease: false,
+            });
+            return data.id;
+
   publish-tauri:
+    needs: create-release
     permissions:
       contents: write
     strategy:
@@ -116,12 +152,12 @@ jobs:
           APPLE_API_ISSUER: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_KEY: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_API_KEY || '' }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'MiniClue ${{ github.ref_name }}'
-          releaseBody: 'See the assets to download this version and install.'
-          releaseDraft: true
-          prerelease: false
-          # Fixed, version-less asset names so the landing page can always link to
-          # https://github.com/<owner>/<repo>/releases/latest/download/MiniClue.dmg
-          assetNamePattern: 'MiniClue[ext]'
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          # Fixed, version-less, lowercase asset names so the landing page can
+          # always link to
+          # https://github.com/<owner>/<repo>/releases/latest/download/miniclue.dmg
+          # Exception: the Linux AppImage keeps its native "AppImage" extension
+          # casing (miniclue.AppImage) — Tauri's bundler names that extension
+          # itself, and [ext] is substituted as-is with no case control.
+          assetNamePattern: 'miniclue[ext]'
           args: ${{ matrix.args }} --verbose

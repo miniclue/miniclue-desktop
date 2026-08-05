@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Release title is now just the version tag (e.g. `v0.1.1`) instead of `MiniClue v0.1.1`.
+- Release assets are now lowercase (e.g. `miniclue.dmg` instead of `MiniClue.dmg`), except the Linux AppImage (`miniclue.AppImage`) whose extension casing is set by Tauri's bundler. The landing page's download link was updated to match.
+- Release creation is now a separate CI job that runs once before the platform build matrix, and each platform uploads to that release by id. Previously each platform's job independently tried to find-or-create the release for a new tag, which could race and produce duplicate draft releases for the same tag.
+
 ### Fixed
 
 ## [0.1.1] - 2026-08-04
