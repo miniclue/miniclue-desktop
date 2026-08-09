@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [0.1.3] - 2026-08-09
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Fixed a second cause of the embedding/local chat servers failing to start in packaged macOS builds, still present after [0.1.2](#012---2026-08-09)'s rpath fix. The dylib install-name rewrite step in `build.rs` rewrote *every* absolute-path `.dylib` dependency it found via `otool -L`, including system libraries (`/usr/lib/libc++.1.dylib`, `/usr/lib/libSystem.B.dylib`) that are never bundled into `Resources/binaries`. This pointed the sidecar at nonexistent files and crashed it on load. The rewrite now skips paths under `/usr/lib/` and `/System/Library/`, leaving system libraries to resolve from the dyld shared cache as normal.
+
 ## [0.1.2] - 2026-08-09
 
 ### Added

@@ -709,6 +709,15 @@ fn find_file_recursive(root: &Path, file_name: &OsStr) -> Option<PathBuf> {
 /// This is required because System Integrity Protection (SIP) strips DYLD_LIBRARY_PATH
 /// from signed applications, preventing dynamic libraries from being found via environment
 /// variables. By using @loader_path, we make paths relative to the llama-server binary.
+/// Whether an `otool -L` dependency path points at a system library (lives in
+/// the dyld shared cache, e.g. under `/usr/lib/` or `/System/Library/`) rather
+/// than one of our bundled companion libs. System libs must never be rewritten
+/// to a Resources/binaries path, since they aren't bundled there.
+#[cfg(target_os = "macos")]
+fn is_system_dylib(dep_path: &str) -> bool {
+    dep_path.starts_with("/usr/lib/") || dep_path.starts_with("/System/Library/")
+}
+
 #[cfg(target_os = "macos")]
 fn fix_macos_dylib_paths(binaries_dir: &Path, triple: &str) -> Result<(), String> {
     use std::process::Command;
@@ -768,8 +777,12 @@ fn fix_macos_dylib_paths(binaries_dir: &Path, triple: &str) -> Result<(), String
             let output_str = String::from_utf8_lossy(&otool_output.stdout);
             for line in output_str.lines() {
                 let line = line.trim();
-                // Look for absolute paths to dylibs
-                if line.starts_with('/') && line.contains(".dylib") {
+                // Look for absolute paths to dylibs, but skip system libraries
+                // (e.g. /usr/lib/libc++.1.dylib, /usr/lib/libSystem.B.dylib) —
+                // those live in the dyld shared cache, not in our bundle, so
+                // rewriting them to a nonexistent Resources/binaries path
+                // would break loading instead of fixing it.
+                if line.starts_with('/') && line.contains(".dylib") && !is_system_dylib(line) {
                     // Extract the path (before the version info in parentheses)
                     if let Some(path_end) = line.find(" (compatibility") {
                         let old_path = &line[..path_end].trim();
@@ -843,7 +856,8 @@ fn fix_macos_dylib_paths(binaries_dir: &Path, triple: &str) -> Result<(), String
             let output_str = String::from_utf8_lossy(&otool_output.stdout);
             for line in output_str.lines() {
                 let line = line.trim();
-                if line.starts_with('/') && line.contains(".dylib") {
+                // Skip system libraries — see comment above for why.
+                if line.starts_with('/') && line.contains(".dylib") && !is_system_dylib(line) {
                     if let Some(path_end) = line.find(" (compatibility") {
                         let old_path = &line[..path_end].trim();
                         if let Some(filename) =
