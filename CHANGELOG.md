@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [0.1.4] - 2026-08-09
+
+### Added
+
+- A "Retry Processing" button on the "Processing Failed" screen, backed by a new `retry_document_processing` command that reprocesses the existing PDF in place (clearing any partial pages/chunks/embeddings from the failed attempt first) — no need to delete and re-upload.
+
+### Changed
+
+- The "Processing Failed" screen now shows a plain-language explanation of what went wrong (e.g. unreadable PDF vs. local embedding service issue) along with an expandable "Show technical details" section with the raw error, instead of only a generic message.
+
+### Fixed
+
+- Fixed documents failing to process ("Processing Failed") when imported within the first few seconds after launching the app. The embedding pipeline called the bundled `llama-server` embed sidecar without waiting for it to finish warming up, and connection-refused errors from the embed request were never retried (only HTTP 503/429 were). Document processing now waits for the embed server to report ready before starting, and the embed request itself also retries on connection/timeout errors with backoff.
+
 ## [0.1.3] - 2026-08-09
 
 ### Added

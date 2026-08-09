@@ -179,18 +179,28 @@ async fn embed_batch(client: &Client, inputs: Vec<String>) -> Result<Vec<Vec<f32
 
     let mut retries = 0u32;
     loop {
-        let response = client
-            .post(&url)
-            .json(&request_body)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_connect() || e.is_timeout() {
+        let response = match client.post(&url).json(&request_body).send().await {
+            Ok(resp) => resp,
+            Err(e) if (e.is_connect() || e.is_timeout()) && retries < MAX_RETRIES => {
+                // The embed server may still be warming up (or briefly restarting
+                // after a model switch); retry with backoff instead of failing
+                // the whole document on the first connection hiccup.
+                retries += 1;
+                let delay_ms = 500 * 2u64.pow(retries - 1);
+                log::warn!(
+                    "Embed server unreachable ({e}), retry {retries}/{MAX_RETRIES} in {delay_ms}ms"
+                );
+                tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+                continue;
+            }
+            Err(e) => {
+                return Err(if e.is_connect() || e.is_timeout() {
                     EmbedderError::ServerUnavailable(e.to_string())
                 } else {
                     EmbedderError::NetworkError(e.to_string())
-                }
-            })?;
+                })
+            }
+        };
 
         let status = response.status();
 

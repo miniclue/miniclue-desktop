@@ -39,6 +39,7 @@ pub fn export_bindings() {
             commands::document::get_document_status,
             commands::document::get_document_pdf_path,
             commands::document::import_documents,
+            commands::document::retry_document_processing,
             // Chat commands
             commands::chat::get_chats,
             commands::chat::get_chat,

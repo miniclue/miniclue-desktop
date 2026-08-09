@@ -12,6 +12,7 @@ MiniClue uses Tauri commands with Specta-generated TypeScript bindings.
 | `get_document` | `id: string` | Get document details and status |
 | `get_documents` | `folderId?: string` | List documents |
 | `delete_document` | `id: string` | Delete a document |
+| `retry_document_processing` | `documentId: string` | Reprocess a failed document in place using the original PDF already on disk |
 | `update_document` | `id: string, ...` | Update document metadata |
 
 ### Chat Commands

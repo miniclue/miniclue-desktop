@@ -91,17 +91,35 @@ impl LlamaServerManager {
     pub fn start_embed_server_background(&self, app_handle: AppHandle) {
         let embed = Arc::clone(&self.embed);
         tauri::async_runtime::spawn(async move {
-            let generation = {
+            let (generation, previous_child) = {
                 let mut guard = embed.lock().await;
                 if matches!(guard.status, ServerStatus::Starting | ServerStatus::Running) {
                     return;
                 }
+                let previous_child = guard.child.take();
                 guard.generation += 1;
                 guard.status = ServerStatus::Starting;
                 guard.pid = None;
-                guard.child = None;
-                guard.generation
+                (guard.generation, previous_child)
             };
+
+            // A previous child may still be alive and holding EMBED_PORT — e.g. it
+            // spawned fine but the health check timed out (`Failed` with a live
+            // process), so this is a restart rather than a fresh start after a
+            // crash. Kill it and wait for the port to free before spawning a
+            // replacement, otherwise the new process can fail to bind and this
+            // instance gets stuck in `Failed` despite a live server on the port.
+            if let Some(child) = previous_child {
+                let _ = child.kill();
+                if let Err(e) = wait_for_port_free(EMBED_PORT, 15).await {
+                    let mut guard = embed.lock().await;
+                    if guard.generation == generation {
+                        guard.status = ServerStatus::Failed;
+                    }
+                    log::error!("Failed to free embed server port before restart: {e}");
+                    return;
+                }
+            }
 
             match spawn_embed_server(&app_handle, Arc::clone(&embed), generation).await {
                 Ok(child) => {
@@ -327,6 +345,86 @@ impl LlamaServerManager {
     #[allow(dead_code)]
     pub async fn chat_status(&self) -> ServerStatus {
         self.chat.lock().await.status
+    }
+
+    /// Block until the embed server is ready to accept requests, or timeout.
+    ///
+    /// The embed server starts warming up in the background as soon as the app
+    /// launches (see `start_embed_server_background`), but model load can take
+    /// anywhere from ~1s to tens of seconds depending on hardware. Document
+    /// processing must not attempt to call `/v1/embeddings` before that warmup
+    /// completes — a document imported in the first few seconds after launch
+    /// would otherwise hit "connection refused" and fail permanently with no
+    /// retry (embed request errors only retry on HTTP 503/429, not on
+    /// connection-refused/timeout).
+    ///
+    /// If the server was never started (e.g. it crashed and reset to `Stopped`),
+    /// this kicks off a fresh start attempt rather than waiting forever.
+    ///
+    /// If the server is already `Failed` (initial health check timed out, or
+    /// spawning failed), this retries the start exactly once — enough to
+    /// recover from a slow-hardware timeout or a transient spawn error —
+    /// rather than retrying on every poll tick, which would hammer the
+    /// spawn path for the whole timeout window on a permanent failure (e.g.
+    /// a missing bundled model file). The sidecar can also transition back
+    /// to `Stopped` mid-wait if it crashes shortly after spawning (see the
+    /// termination watcher in `spawn_embed_server`), not just before this
+    /// method is called — that case gets the same single bounded retry.
+    pub async fn wait_for_embed_ready(
+        &self,
+        app_handle: &AppHandle,
+        timeout_secs: u64,
+    ) -> Result<(), String> {
+        // Track whether we've already spent our one bounded retry (see the
+        // `Failed`/`Stopped` loop branches below). This must NOT be set here
+        // just because we kick off a restart — `start_embed_server_background`
+        // returns immediately and the spawned task hasn't necessarily flipped
+        // the status away from `Failed` yet, so the loop's first observation
+        // could still be `Failed`. If we'd already marked `retried = true` at
+        // that point, the loop would treat that stale reading as "already
+        // retried" and fail the document immediately, defeating the retry.
+        // Calling `start_embed_server_background` twice in a row (once here,
+        // once from the loop) is harmless — the second call is a no-op once
+        // the first has set status to `Starting`.
+        let mut retried = false;
+        {
+            let status = self.embed.lock().await.status;
+            if matches!(status, ServerStatus::Stopped | ServerStatus::Failed) {
+                self.start_embed_server_background(app_handle.clone());
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            let status = self.embed.lock().await.status;
+            match status {
+                ServerStatus::Running => return Ok(()),
+                ServerStatus::Failed => {
+                    if !retried {
+                        retried = true;
+                        self.start_embed_server_background(app_handle.clone());
+                    } else {
+                        return Err(
+                            "embed server failed to start (see logs for details)".to_string()
+                        );
+                    }
+                }
+                ServerStatus::Stopped => {
+                    if !retried {
+                        retried = true;
+                        self.start_embed_server_background(app_handle.clone());
+                    }
+                }
+                ServerStatus::Starting => {}
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "embed server did not become ready within {timeout_secs}s"
+                ));
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
     }
 
     /// Returns a combined status string suitable for the frontend.

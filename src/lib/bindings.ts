@@ -165,6 +165,22 @@ async importDocuments(request: ImportDocumentRequest) : Promise<Result<string[],
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Retry processing a failed document in place, using the original PDF
+ * already stored on disk — no re-upload needed.
+ * 
+ * Only documents in the `failed` state can be retried. Any pages/chunks/
+ * embeddings left over from the previous attempt are cleared first so the
+ * pipeline can re-run from a clean slate.
+ */
+async retryDocumentProcessing(documentId: string) : Promise<Result<null, ApiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("retry_document_processing", { documentId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getChats(documentId: string, limit: number | null, offset: number | null) : Promise<Result<Chat[], ApiError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_chats", { documentId, limit, offset }) };

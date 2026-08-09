@@ -22,6 +22,8 @@ pub enum OrchestratorError {
     EmbedderError(#[from] super::embedder::EmbedderError),
     #[error("Configuration error: {0}")]
     ConfigError(String),
+    #[error("Embedding service unavailable: {0}")]
+    EmbedServiceUnavailable(String),
 }
 
 /// Resolve the path to the bundled nomic-embed-text tokenizer.json.
@@ -126,6 +128,19 @@ pub async fn process_document(
     app_handle: AppHandle,
 ) -> Result<(), OrchestratorError> {
     log::info!("Starting processing for document {}", document_id);
+
+    // Step 0: Make sure the embed server is warmed up before doing any work.
+    // On a freshly launched app, the bundled llama-server sidecar can take a
+    // few seconds (up to ~60s on slow/cold hardware) to load the embedding
+    // model. Documents imported in that window must wait here rather than
+    // racing straight into a "connection refused" failure at the embedding
+    // step, which previously had no retry path for that error.
+    let state = app_handle.state::<crate::state::AppState>();
+    state
+        .llama_server
+        .wait_for_embed_ready(&app_handle, 90)
+        .await
+        .map_err(OrchestratorError::EmbedServiceUnavailable)?;
 
     // Step 1: Update status to parsing
     update_document_status(db, &app_handle, document_id, "parsing", None).await?;
