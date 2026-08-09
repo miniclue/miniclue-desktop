@@ -250,6 +250,28 @@ export function useDeleteDocument() {
   });
 }
 
+export function useRetryDocumentProcessing() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (documentId: string) => api.retryDocumentProcessing(documentId),
+    onSuccess: () => {
+      // The 'document-status-changed' event (emitted immediately by the
+      // backend) already patches the ['document', documentId] and
+      // ['document', documentId, 'status'] caches directly, so we only need
+      // to refresh the list views that show status badges.
+      queryClient.invalidateQueries({ queryKey: ['folders'] });
+      queryClient.invalidateQueries({ queryKey: ['recents'] });
+      queryClient.invalidateQueries({
+        queryKey: ['folder'],
+        predicate: (query) => {
+          const key = query.queryKey;
+          return key.length >= 3 && key[2] === 'documents';
+        },
+      });
+    },
+  });
+}
+
 export function useCreateChat() {
   const queryClient = useQueryClient();
   return useMutation({

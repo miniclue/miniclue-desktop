@@ -174,6 +174,7 @@ function DocumentPage() {
                     key={documentId}
                     documentId={documentId}
                     status={document.status}
+                    errorDetails={document.error_details}
                   />
                 </ResizablePanel>
               </>

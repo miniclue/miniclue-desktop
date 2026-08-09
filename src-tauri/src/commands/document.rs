@@ -250,61 +250,132 @@ pub async fn import_documents(
 
         document_ids.push(document_id.clone());
 
-        // Spawn background processing task with concurrency limit
-        let db = state.db.clone();
-        let app_handle_clone = app_handle.clone();
-        let semaphore = state.processing_semaphore.clone();
-        let app_data_dir_clone = state.app_data_dir.clone();
-
-        tauri::async_runtime::spawn(async move {
-            // Acquire permit to limit concurrent processing
-            let _permit = semaphore.acquire().await.expect("Semaphore closed");
-            log::info!(
-                "Starting background processing for document {} (acquired processing permit)",
-                document_id
-            );
-
-            match pipeline::process_document(
-                &db,
-                &document_id,
-                &dest_path_str,
-                &app_data_dir_clone,
-                app_handle_clone.clone(),
-            )
-            .await
-            {
-                Ok(_) => {
-                    log::info!("Successfully processed document {}", document_id);
-                }
-                Err(e) => {
-                    log::error!("Failed to process document {}: {:?}", document_id, e);
-                    // Update document status to failed
-                    let error_msg = format!("{:?}", e);
-                    let error_details = serde_json::json!({"error": error_msg}).to_string();
-                    let updated_at = chrono::Utc::now().to_rfc3339();
-                    let _ = sqlx::query(
-                        "UPDATE documents SET status = 'failed', error_details = ?, updated_at = ? WHERE id = ?",
-                    )
-                    .bind(error_details.clone())
-                    .bind(updated_at.clone())
-                    .bind(&document_id)
-                    .execute(&db)
-                    .await;
-
-                    let _ = app_handle_clone.emit(
-                        "document-status-changed",
-                        DocumentStatusChangedEvent {
-                            document_id: document_id.clone(),
-                            status: "failed".to_string(),
-                            error_details: Some(error_details),
-                            updated_at,
-                        },
-                    );
-                }
-            }
-            // Permit is automatically released when _permit is dropped
-        });
+        spawn_document_processing(&state, &app_handle, document_id, dest_path_str);
     }
 
     Ok(document_ids)
+}
+
+/// Spawn the background pipeline for a document with the processing
+/// concurrency limit applied, updating status to `failed` with error details
+/// on the frontend if the pipeline errors out.
+///
+/// Shared by `import_documents` (fresh import) and `retry_document_processing`
+/// (reprocessing an existing file in place after a failure).
+fn spawn_document_processing(
+    state: &State<'_, AppState>,
+    app_handle: &tauri::AppHandle,
+    document_id: String,
+    file_path: String,
+) {
+    let db = state.db.clone();
+    let app_handle_clone = app_handle.clone();
+    let semaphore = state.processing_semaphore.clone();
+    let app_data_dir_clone = state.app_data_dir.clone();
+
+    tauri::async_runtime::spawn(async move {
+        // Acquire permit to limit concurrent processing
+        let _permit = semaphore.acquire().await.expect("Semaphore closed");
+        log::info!(
+            "Starting background processing for document {} (acquired processing permit)",
+            document_id
+        );
+
+        match pipeline::process_document(
+            &db,
+            &document_id,
+            &file_path,
+            &app_data_dir_clone,
+            app_handle_clone.clone(),
+        )
+        .await
+        {
+            Ok(_) => {
+                log::info!("Successfully processed document {}", document_id);
+            }
+            Err(e) => {
+                log::error!("Failed to process document {}: {:?}", document_id, e);
+                // Update document status to failed
+                let error_msg = format!("{:?}", e);
+                let error_details = serde_json::json!({"error": error_msg}).to_string();
+                let updated_at = chrono::Utc::now().to_rfc3339();
+                let _ = sqlx::query(
+                    "UPDATE documents SET status = 'failed', error_details = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(error_details.clone())
+                .bind(updated_at.clone())
+                .bind(&document_id)
+                .execute(&db)
+                .await;
+
+                let _ = app_handle_clone.emit(
+                    "document-status-changed",
+                    DocumentStatusChangedEvent {
+                        document_id: document_id.clone(),
+                        status: "failed".to_string(),
+                        error_details: Some(error_details),
+                        updated_at,
+                    },
+                );
+            }
+        }
+        // Permit is automatically released when _permit is dropped
+    });
+}
+
+/// Retry processing a failed document in place, using the original PDF
+/// already stored on disk — no re-upload needed.
+///
+/// Only documents in the `failed` state can be retried. Any pages/chunks/
+/// embeddings left over from the previous attempt are cleared first so the
+/// pipeline can re-run from a clean slate.
+#[tauri::command]
+#[specta::specta]
+pub async fn retry_document_processing(
+    state: State<'_, AppState>,
+    document_id: String,
+    app_handle: tauri::AppHandle,
+) -> Result<(), ApiError> {
+    let document = db::document::get_document(&state.db, &document_id).await?;
+
+    if document.status != "failed" {
+        return Err(ApiError::invalid_input(
+            "Only documents in the 'failed' state can be retried",
+        ));
+    }
+
+    let file_path = document
+        .file_path
+        .ok_or_else(|| ApiError::invalid_input("Document has no file path"))?;
+
+    if !Path::new(&file_path).is_file() {
+        return Err(ApiError::file_error(
+            "The original PDF is missing on disk; delete this document and re-upload instead",
+        ));
+    }
+
+    let claimed = db::document::reset_document_for_retry(&state.db, &document_id).await?;
+    if !claimed {
+        // Another retry call for this document already claimed it between
+        // the status check above and here (e.g. a concurrent call from
+        // another window) — don't spawn a second pipeline for the same doc.
+        return Err(ApiError::invalid_input(
+            "Only documents in the 'failed' state can be retried",
+        ));
+    }
+
+    let updated_at = chrono::Utc::now().to_rfc3339();
+    let _ = app_handle.emit(
+        "document-status-changed",
+        DocumentStatusChangedEvent {
+            document_id: document_id.clone(),
+            status: "pending_processing".to_string(),
+            error_details: None,
+            updated_at,
+        },
+    );
+
+    spawn_document_processing(&state, &app_handle, document_id, file_path);
+
+    Ok(())
 }

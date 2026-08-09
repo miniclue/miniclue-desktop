@@ -159,6 +159,12 @@ export const deleteDocument = async (documentId: string): Promise<void> => {
   unwrap(await commands.deleteDocument(documentId));
 };
 
+export const retryDocumentProcessing = async (
+  documentId: string
+): Promise<void> => {
+  unwrap(await commands.retryDocumentProcessing(documentId));
+};
+
 export const getDocumentPdfPath = async (
   documentId: string
 ): Promise<string> => {

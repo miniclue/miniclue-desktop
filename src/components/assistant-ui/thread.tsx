@@ -16,6 +16,8 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  Loader2,
+  RotateCcw,
   SquareIcon,
 } from 'lucide-react';
 import type { FC } from 'react';
@@ -25,7 +27,6 @@ import { PageLink } from '@/components/assistant-ui/page-link';
 import { TiptapPageMentionInput } from '@/components/assistant-ui/tiptap-page-mention-input';
 import { ToolFallback } from '@/components/assistant-ui/tool-fallback';
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -33,12 +34,18 @@ interface ThreadProps {
   selectedModel: string;
   onModelChange: (model: string) => void;
   processingFailed?: boolean;
+  errorDetails?: string | null;
+  onRetry?: () => void;
+  isRetrying?: boolean;
 }
 
 export const Thread: FC<ThreadProps> = ({
   selectedModel,
   onModelChange,
   processingFailed,
+  errorDetails,
+  onRetry,
+  isRetrying,
 }) => {
   return (
     <ThreadPrimitive.Root
@@ -52,7 +59,11 @@ export const Thread: FC<ThreadProps> = ({
         className="aui-thread-viewport relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth px-4 pt-4"
       >
         {processingFailed ? (
-          <FailedBanner />
+          <FailedBanner
+            errorDetails={errorDetails}
+            onRetry={onRetry}
+            isRetrying={isRetrying}
+          />
         ) : (
           <AuiIf condition={(s) => s.thread.isEmpty}>
             <ThreadWelcome />
@@ -111,20 +122,109 @@ const ThreadWelcome: FC = () => {
   );
 };
 
-const FailedBanner: FC = () => {
+/** Extracts the raw error string from the `{"error": "..."}` JSON stored in `documents.error_details`. */
+const extractRawError = (
+  errorDetails: string | null | undefined
+): string | null => {
+  if (!errorDetails) return null;
+  try {
+    const parsed = JSON.parse(errorDetails);
+    if (parsed && typeof parsed.error === 'string') return parsed.error;
+  } catch {
+    // Not JSON (or malformed) — fall through and show the raw string as-is.
+  }
+  return errorDetails;
+};
+
+/**
+ * Maps known backend error signatures to a plain-language explanation.
+ *
+ * `rawError` is the `{:?}` (Debug) rendering of `OrchestratorError` from
+ * `src-tauri/src/pipeline/orchestrator.rs` — every branch here corresponds to
+ * one of its variants, so this stays in sync with the actual failure modes
+ * instead of guessing. Falls through to a generic message only for truly
+ * unrecognized errors.
+ */
+const humanizeError = (rawError: string): string => {
+  // EmbedderError(...) — the embed request itself failed (server down/slow).
+  // EmbedServiceUnavailable(...) — the embed server never became ready before we started.
+  if (rawError.includes('Embed')) {
+    return "The local embedding service didn't respond in time. This is usually transient, so try again below.";
+  }
+  if (rawError.includes('No text extracted from PDF')) {
+    return 'No readable text was found in this PDF. It may be a scanned or image-only document without an OCR text layer, in which case retrying will not help.';
+  }
+  if (rawError.includes('PdfParserError')) {
+    return 'The PDF file could not be read. It may be corrupted, password-protected, or in an unsupported format.';
+  }
+  if (rawError.includes('ChunkerError')) {
+    return "This document's text could not be split up for indexing. Retrying may help.";
+  }
+  if (rawError.includes('DatabaseError')) {
+    return 'A local database error occurred while saving this document. Retrying may help.';
+  }
+  if (rawError.includes('ConfigError')) {
+    return 'A required local component is missing or misconfigured. Try restarting the app before retrying.';
+  }
+  return 'An unexpected error occurred while processing this document.';
+};
+
+const FailedBanner: FC<{
+  errorDetails?: string | null;
+  onRetry?: () => void;
+  isRetrying?: boolean;
+}> = ({ errorDetails, onRetry, isRetrying }) => {
+  const rawError = extractRawError(errorDetails);
+
   return (
-    <div className="mx-auto my-auto flex w-full max-w-(--thread-max-width) grow flex-col items-center justify-center gap-3 px-4 text-center">
-      <Badge
-        variant="outline"
-        className="gap-1.5 border-red-300/70 bg-red-100 text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300"
-      >
-        <AlertCircle className="size-3" />
-        Processing Failed
-      </Badge>
-      <p className="text-sm text-muted-foreground max-w-xs leading-relaxed">
-        This document couldn't be processed. Please delete it and re-upload to
-        try again.
-      </p>
+    <div className="mx-auto my-auto flex w-full max-w-(--thread-max-width) grow flex-col items-center justify-center gap-4 px-4 text-center">
+      <div className="flex size-12 items-center justify-center rounded-full bg-red-100 dark:bg-red-950/60">
+        <AlertCircle className="size-6 text-red-600 dark:text-red-400" />
+      </div>
+
+      {/* Everything below shares one fixed-width column so the centered text,
+          the button, and the left-aligned technical details all line up
+          against the same edges instead of each shrink-wrapping to its own
+          content width. */}
+      <div className="flex w-full max-w-sm flex-col items-center gap-4">
+        <div className="flex flex-col gap-1.5">
+          <h3 className="font-medium text-base text-foreground">
+            Processing Failed
+          </h3>
+          <p className="text-sm text-muted-foreground leading-relaxed">
+            {rawError
+              ? humanizeError(rawError)
+              : "This document couldn't be processed."}
+          </p>
+        </div>
+
+        {onRetry && (
+          <Button
+            onClick={onRetry}
+            disabled={isRetrying}
+            size="sm"
+            className="gap-1.5"
+          >
+            {isRetrying ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="size-3.5" />
+            )}
+            {isRetrying ? 'Retrying…' : 'Retry Processing'}
+          </Button>
+        )}
+
+        {rawError && (
+          <details className="w-full text-center">
+            <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground select-none">
+              Show technical details
+            </summary>
+            <pre className="mt-2 max-h-40 w-full overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/50 p-2 text-left text-[11px] text-muted-foreground">
+              {rawError}
+            </pre>
+          </details>
+        )}
+      </div>
     </div>
   );
 };

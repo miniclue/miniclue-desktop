@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { Thread } from '@/components/assistant-ui/thread';
 import { ChatHeader } from '@/components/document/chat-header';
 import { Badge } from '@/components/ui/badge';
+import { useRetryDocumentProcessing } from '@/hooks/use-queries';
 import { ChatRuntimeProvider } from '@/lib/chat/chat-runtime-provider';
 import { useChats, useCreateChat } from '@/lib/chat/use-chat-queries';
 import { useSelectedModel } from '@/lib/model-context';
@@ -13,6 +14,7 @@ import { listModels, prewarmLocalChatModel } from '@/lib/tauri';
 interface ChatPanelProps {
   documentId: string;
   status: string;
+  errorDetails?: string | null;
 }
 
 type ProcessingStatus = 'pending_processing' | 'parsing' | 'processing';
@@ -56,7 +58,11 @@ const isProcessingStatus = (status: string): status is ProcessingStatus =>
  * - Full chat UI with streaming support
  * - Disabled during document processing
  */
-export function ChatPanel({ documentId, status }: ChatPanelProps) {
+export function ChatPanel({
+  documentId,
+  status,
+  errorDetails,
+}: ChatPanelProps) {
   const queryClient = useQueryClient();
   const { data: modelsData } = useQuery({
     queryKey: ['models'],
@@ -132,6 +138,15 @@ export function ChatPanel({ documentId, status }: ChatPanelProps) {
     ? PROCESSING_STATUS_META[status]
     : null;
   const isFailed = status === 'failed';
+
+  const retryMutation = useRetryDocumentProcessing();
+  const handleRetry = useCallback(() => {
+    retryMutation.mutate(documentId, {
+      onError: (error) => {
+        toast.error(`Failed to retry processing: ${String(error)}`);
+      },
+    });
+  }, [retryMutation, documentId]);
 
   const { data: chats = [], isLoading: isLoadingChats } = useChats(documentId);
   const createChatMutation = useCreateChat(documentId);
@@ -235,6 +250,9 @@ export function ChatPanel({ documentId, status }: ChatPanelProps) {
               selectedModel={currentModel}
               onModelChange={handleModelChange}
               processingFailed={isFailed}
+              errorDetails={errorDetails}
+              onRetry={isFailed ? handleRetry : undefined}
+              isRetrying={retryMutation.isPending}
             />
           </ChatRuntimeProvider>
         )}

@@ -117,6 +117,50 @@ pub async fn delete_document(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Er
     Ok(())
 }
 
+/// Reset a document back to `pending_processing` so it can be reprocessed in
+/// place, without requiring the user to delete and re-upload the file.
+///
+/// Returns `false` (and makes no changes) if the document was not in the
+/// `failed` state at the time this runs — e.g. a concurrent retry call (from
+/// another window, or a duplicate command invocation) already claimed it.
+/// The status-guarded `UPDATE` below is the atomic claim: only the caller
+/// whose `UPDATE` actually affects a row proceeds to clear old pages and
+/// should go on to spawn a processing pipeline, which prevents two racing
+/// callers from both clearing data and starting duplicate pipelines for the
+/// same document.
+///
+/// Deletes any pages left over from a previous (failed) run — this cascades
+/// to `chunks` and `embeddings` via `ON DELETE CASCADE` — since `pages` has a
+/// `UNIQUE(document_id, page_number)` constraint that a fresh
+/// `pipeline::process_document` run would otherwise violate.
+pub async fn reset_document_for_retry(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    let claimed = sqlx::query(
+        "UPDATE documents SET status = 'pending_processing', error_details = NULL, \
+         total_pages = 0, embeddings_complete = 0, completed_at = NULL, updated_at = datetime('now') \
+         WHERE id = ? AND status = 'failed'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+
+    if !claimed {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    sqlx::query("DELETE FROM pages WHERE document_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+    Ok(true)
+}
+
 #[allow(dead_code)]
 pub async fn update_document_status(
     pool: &SqlitePool,
