@@ -269,6 +269,10 @@ fn ensure_llama_server_binary() -> Result<(), String> {
             // Even on cache hit we must ensure the .so/.dylib files are present
             // next to the sidecar binary in target/{profile}/ for dev mode.
             copy_libs_to_target_dir(&binaries_dir, llama_target.lib_extensions)?;
+            // Re-apply on every build (idempotent): the cached binary may predate
+            // an rpath/install-name fix, and cache hits otherwise skip re-fixing.
+            #[cfg(target_os = "macos")]
+            fix_macos_dylib_paths(&binaries_dir, llama_target.triple)?;
             return Ok(());
         }
         println!("cargo:warning=llama-server binary exists but companion libs are missing — re-extracting");
@@ -798,6 +802,37 @@ fn fix_macos_dylib_paths(binaries_dir: &Path, triple: &str) -> Result<(), String
     let sidecar = binaries_dir.join(&sidecar_name);
 
     if sidecar.exists() {
+        // The upstream llama.cpp release binary links its sibling libs
+        // (libggml*, libllama*, libmtmd*) via `@rpath/lib*.dylib`, not via
+        // absolute paths — so the `-change` rewriting below (which only
+        // matches absolute paths) never touches them. Without this rpath,
+        // dyld can't resolve `@rpath/...` once the sidecar (Contents/MacOS)
+        // and its dylibs (Contents/Resources/binaries) live in different
+        // directories, which only happens in the packaged app, not in the
+        // dev tree where they're colocated. Add the missing search path so
+        // `@rpath` lookups also check Resources/binaries.
+        let add_rpath_result = Command::new("install_name_tool")
+            .arg("-add_rpath")
+            .arg("@loader_path/../Resources/binaries")
+            .arg(&sidecar)
+            .output();
+
+        match add_rpath_result {
+            Ok(output) if output.status.success() => {
+                println!("cargo:warning=Added Resources/binaries rpath to llama-server");
+            }
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                // Not an error if the rpath already exists (e.g. cached rebuild).
+                if !stderr.contains("would duplicate path") {
+                    println!("cargo:warning=install_name_tool -add_rpath failed: {stderr}");
+                }
+            }
+            Err(e) => {
+                println!("cargo:warning=Failed to run install_name_tool -add_rpath: {e}");
+            }
+        }
+
         let otool_output = Command::new("otool")
             .arg("-L")
             .arg(&sidecar)
