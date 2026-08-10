@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [0.1.5] - 2026-08-10
+
+### Added
+
+- Auto-updater: the app checks for a new version on launch and, if one is available, shows a popup letting you download and install it without leaving the app (Update → download progress → Restart). Update artifacts are signed and verified against a bundled public key; releases are published the same way as before, via the existing GitHub Actions release pipeline.
+
 ## [0.1.4] - 2026-08-09
 
 ### Added
@@ -29,17 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.3] - 2026-08-09
 
-### Added
-
-### Changed
-
 ### Fixed
 
 - Fixed a second cause of the embedding/local chat servers failing to start in packaged macOS builds, still present after [0.1.2](#012---2026-08-09)'s rpath fix. The dylib install-name rewrite step in `build.rs` rewrote *every* absolute-path `.dylib` dependency it found via `otool -L`, including system libraries (`/usr/lib/libc++.1.dylib`, `/usr/lib/libSystem.B.dylib`) that are never bundled into `Resources/binaries`. This pointed the sidecar at nonexistent files and crashed it on load. The rewrite now skips paths under `/usr/lib/` and `/System/Library/`, leaving system libraries to resolve from the dyld shared cache as normal.
 
 ## [0.1.2] - 2026-08-09
-
-### Added
 
 ### Changed
 
