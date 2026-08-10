@@ -5,6 +5,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { DownloadProvider } from './components/providers/download-provider';
 import { ThemeProvider } from './components/providers/theme-provider';
+import { UpdateProvider } from './components/providers/update-provider';
 import { Toaster } from './components/ui/sonner';
 import { ModelProvider } from './lib/model-context';
 import { routeTree } from './routeTree.gen';
@@ -42,8 +43,10 @@ ReactDOM.createRoot(rootElement).render(
       <ModelProvider>
         <ThemeProvider>
           <DownloadProvider>
-            <Toaster />
-            <RouterProvider router={router} />
+            <UpdateProvider>
+              <Toaster />
+              <RouterProvider router={router} />
+            </UpdateProvider>
           </DownloadProvider>
         </ThemeProvider>
       </ModelProvider>

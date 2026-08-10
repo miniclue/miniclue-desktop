@@ -60,7 +60,9 @@ Always follow this order when adding a feature:
 
 6. **User-facing change?** Add an entry to `CHANGELOG.md` under `## [Unreleased]` (`### Added` / `### Changed` / `### Fixed`) as part of the change — don't wait until release time to reconstruct it from git history.
 
-7. **Verify:** `bun run check:all` — fix all errors before finishing.
+7. **Cutting a release?** Bump `version` in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` together, then run `cd src-tauri && cargo check` to sync `Cargo.lock`. All three must match the git tag being released — the updater compares the running app's `tauri.conf.json` version against the release manifest, so a stale version silently breaks update detection for anyone already on that version.
+
+8. **Verify:** `bun run check:all` — fix all errors before finishing.
 
 ---
 
