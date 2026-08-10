@@ -44,7 +44,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCODMwNDE0REJCRTZCNkQKUldSdGE3N2JGQVNEcXhTRFQvQmk5dmlRZlgreTY4N3NNeUs1NGJGTjJ6QVBhTjQvd3ZURGxFVWkK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERCNDlDOUMzNkNENEFGQzkKUldUSnI5UnN3OGxKMjROa1ZBbnhvMkM3bFlMZThpQ2h6TDRCbTdybHQyaXEzTk93WVlzU2ZzbjAK",
       "endpoints": [
         "https://github.com/miniclue/miniclue-desktop/releases/latest/download/latest.json"
       ]
