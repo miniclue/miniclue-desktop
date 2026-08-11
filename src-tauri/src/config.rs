@@ -1,3 +1,4 @@
+use crate::catalog;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -57,6 +58,9 @@ impl AppConfig {
             let content = std::fs::read_to_string(&config_path)?;
             let mut config: AppConfig = serde_json::from_str(&content)?;
             config.config_path = config_path;
+            if config.migrate_stale_model_preferences() {
+                config.save()?;
+            }
             Ok(config)
         } else {
             let config = AppConfig {
@@ -156,6 +160,44 @@ impl AppConfig {
         for &model in models {
             provider_prefs.insert(model.to_string(), true);
         }
+    }
+
+    /// Re-initializes default models for configured providers whose stored
+    /// preferences reference none of the current catalog's model IDs at all
+    /// (e.g. after a catalog update renames/replaces model IDs). Without this,
+    /// a provider with an entirely stale preference set would show every model
+    /// as disabled.
+    ///
+    /// This only fires when there's zero overlap between the stored keys and
+    /// the current catalog IDs, so a provider where the user has deliberately
+    /// disabled every current-catalog model (stored as explicit `false`
+    /// entries) is left untouched rather than having its models re-enabled.
+    fn migrate_stale_model_preferences(&mut self) -> bool {
+        let mut migrated = false;
+
+        for provider in self.configured_providers.clone() {
+            let current_ids = catalog::cloud_models_for_provider(&provider);
+            if current_ids.is_empty() {
+                continue;
+            }
+
+            let stored_prefs = self.model_preferences.get(&provider);
+            let has_current_id_reference = stored_prefs.is_some_and(|prefs| {
+                current_ids.iter().any(|m| prefs.contains_key(&m.id))
+            });
+            if has_current_id_reference {
+                continue;
+            }
+
+            let default_models = catalog::cloud_default_models_for_provider(&provider);
+            if !default_models.is_empty() {
+                let refs: Vec<&str> = default_models.iter().map(String::as_str).collect();
+                self.init_default_models(&provider, &refs);
+                migrated = true;
+            }
+        }
+
+        migrated
     }
 
     /// Get a custom provider by id
