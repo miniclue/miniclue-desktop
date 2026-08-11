@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [0.1.6] - 2026-08-11
+
+### Changed
+
+- Refreshed the cloud model catalog (OpenAI, Gemini, Anthropic, xAI, DeepSeek) with current provider model IDs, and updated the aux model mappings used for lightweight background requests to match. Existing configs whose stored model preferences reference none of the current catalog IDs (e.g. after this update) are now automatically re-initialized with the new defaults on next launch, instead of showing every model as disabled.
+
 ## [0.1.5] - 2026-08-10
 
 ### Added

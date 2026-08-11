@@ -291,15 +291,15 @@ fn get_aux_model_credentials(
 
     // Standard providers: map to small aux model
     let (aux_model, provider) = if model.starts_with("gpt") || model.starts_with("o1") {
-        ("gpt-4.1-nano", "openai")
+        ("gpt-5.6-luna", "openai")
     } else if model.starts_with("claude") {
         ("claude-haiku-4-5", "anthropic")
     } else if model.starts_with("gemini") || model.starts_with("models/gemini") {
-        ("gemini-3.1-flash-lite-preview", "gemini") // lightest Gemini model
+        ("gemini-3.5-flash-lite", "gemini") // lightest Gemini model
     } else if model.starts_with("grok") {
-        ("grok-4-1-fast-non-reasoning", "xai")
+        ("grok-4.3", "xai")
     } else if model.starts_with("deepseek") {
-        ("deepseek-chat", "deepseek")
+        ("deepseek-v4-flash", "deepseek")
     } else {
         return None;
     };
