@@ -42,9 +42,9 @@ bun run gen:bindings   # Regenerate TypeScript bindings from Rust
 
 Always follow this order when adding a feature:
 
-1. **DB change?** Run `cd src-tauri && sqlx migrate add <n>`. Write SQL with `IF NOT EXISTS`. Never modify a migration after release. Verify by running `bun run dev` — migrations apply on startup.
+1. **DB changes:** Run `cd src-tauri && sqlx migrate add <n>`. Write SQL with `IF NOT EXISTS`. Never modify a migration after release. Verify by running `bun run dev` — migrations apply on startup.
 
-2. **New Tauri command?**
+2. **New Tauri commands:**
    - Define in `src-tauri/src/commands/*.rs` with `#[tauri::command]` and `#[specta::specta]`
    - Add `Type` derive to all request/response structs
    - Register in `src-tauri/src/main.rs` via `.invoke_handler()`
@@ -52,17 +52,17 @@ Always follow this order when adding a feature:
    - Run `bun run gen:bindings`
    - Wrap in `src/lib/tauri.ts` — never call `invoke` directly from components
 
-3. **New mutation?** After writing it, grep the codebase for related `queryKey` usages and call `invalidateQueries` for every key the mutation affects, including inside `DownloadProvider`.
+3. **New mutations:** After writing one, grep the codebase for related `queryKey` usages and call `invalidateQueries` for every key the mutation affects, including inside `DownloadProvider`.
 
-4. **Re-render check?** After any data change, think about what else on screen reflects that data. Look for components reading the same query keys, shared context, or local state derived from server data. If they won't automatically re-render, either invalidate their queries or update the shared source.
+4. **Re-render check:** After any data change, think about what else on screen reflects that data. Look for components reading the same query keys, shared context, or local state derived from server data. If they won't automatically re-render, either invalidate their queries or update the shared source.
 
-5. **Frontend data fetching?** Always TanStack Query. Never raw `useState` + `useEffect` for server state.
+5. **Frontend data fetching:** All data from `src-tauri` goes through TanStack Query (`useQuery`/`useMutation`/`useQueries`), never raw `useState` + `useEffect`. See **Data Fetching: TanStack Query** below for patterns.
 
-6. **User-facing change?** Add an entry to `CHANGELOG.md` under `## [Unreleased]` (`### Added` / `### Changed` / `### Fixed`) as part of the change — don't wait until release time to reconstruct it from git history.
+6. **Changelog:** For any user-facing change, add a one-line entry under the existing `## [Unreleased]` heading in `CHANGELOG.md` (`### Added` / `### Changed` / `### Fixed`), written from the user's point of view. Do this as part of the same change, not a follow-up step. Never add a new version/date heading — that happens only when the user cuts a release.
 
-7. **Cutting a release?** Bump `version` in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` together, then run `cd src-tauri && cargo check` to sync `Cargo.lock`. All three must match the git tag being released — the updater compares the running app's `tauri.conf.json` version against the release manifest, so a stale version silently breaks update detection for anyone already on that version.
+7. **Verify:** `bun run check:all` — then re-check `git diff CHANGELOG.md`. If you made a user-facing change and the changelog diff is empty, go back and add the entry before reporting the task as finished.
 
-8. **Verify:** `bun run check:all` — fix all errors before finishing.
+Do not bump `version` in `package.json`, `src-tauri/tauri.conf.json`, or `src-tauri/Cargo.toml`, and do not cut releases, unless explicitly asked to — the user handles versioning and releases themselves.
 
 ---
 
